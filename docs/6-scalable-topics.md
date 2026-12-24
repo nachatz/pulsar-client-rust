@@ -70,7 +70,8 @@ h       = murmur3_32_raw(key_utf8)        // once per key
 segment = active segment containing (h >>> 16)
 bucket  = bucket of the segment containing (h & 0xFFFF)   // entry-bucketing
 keyless → round-robin over the active segments
-all segments legacy → signSafeMod(murmur3_32(key_utf8), N)  // v4 partition routing
+all segments legacy → signSafeMod(murmur3_32(key_utf8), N)  // v4 partition routing with Murmur3_32Hash
+                   or signSafeMod(javaStringHash(key), N)   // with Java v4's default, if the producer opts in
 ```
 
 The raw hash (Java's `Murmur3_32Hash.makeRawHash`) and the v4 partitioning hash (`makeHash`) are not the same
@@ -356,9 +357,11 @@ one segment for a non-partitioned topic, one per partition for a partitioned one
 
 - The per-segment producers and consumers attach to the wrapped `persistent://` names directly.
 - While every active segment is legacy, keyed messages route mod-N (§3.1), as a v4 producer set to `Murmur3_32Hash`
-  routes them. So such a v4 producer and a v5 one can run side by side during a migration, each key on one
-  partition. A v4 producer with Java's default, `JavaStringHash`, or the C++ client's, `BoostHash`, sends most keys
-  to another partition ([spec gap 32](../DESIGN.md#spec-gaps-to-raise-upstream)).
+  routes them, or, with `use_java_string_hash_for_legacy_topics(true)`, as a Java v4 producer does by default, with
+  `JavaStringHash`. So such a v4 producer and a v5 one can run side by side during a migration, each key on one
+  partition.
+  The C++ client's default, `BoostHash`, which Python and Node share, matches neither
+  ([spec gap 32](../DESIGN.md#spec-gaps-to-raise-upstream)).
 - Each per-segment producer and consumer on a legacy segment carries `__pulsar.v5.managed=true`. The broker's
   migration refuses a topic while a client without it, a v4 one, is attached, unless forced.
 - The 5.0.1 controller serves only migrated topics, so the Stream consumer and the members of a Checkpoint consumer

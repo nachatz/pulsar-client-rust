@@ -19,9 +19,10 @@
 //!
 //! One 32-bit MurmurHash3 (x86, seed 0) of the key's UTF-8 bytes drives both rings: the high 16 bits pick the
 //! segment, the low 16 bits pick the entry bucket within it. The v4 partition routing of an all-legacy layout
-//! uses the same hash with bit 31 cleared, modulo the partition count. The classic producer's default is Java v4's
-//! other scheme, [`java_string_hash`] (docs/9-classic-api.md §6.1). All of them match the Java client exactly,
-//! which `tests/routing_vectors.rs` checks against vectors generated from it.
+//! uses the same hash with bit 31 cleared, modulo the partition count, unless the producer asks for the default of
+//! Java v4's producers, [`java_string_hash`]. That one is the classic producer's default too
+//! (docs/9-classic-api.md §6.1). All of them match the Java client exactly, which `tests/routing_vectors.rs` checks
+//! against vectors generated from it.
 
 const C1: u32 = 0xcc9e_2d51;
 const C2: u32 = 0x1b87_3593;
@@ -49,7 +50,9 @@ pub fn java_string_hash(key: &str) -> u32 {
     key.encode_utf16().fold(0u32, |hash, unit| hash.wrapping_mul(31).wrapping_add(u32::from(unit))) & 0x7fff_ffff
 }
 
-/// How a classic producer on a partitioned topic picks a keyed message's partition: Java v4's `HashingScheme`.
+/// How a producer on a partitioned topic picks a keyed message's partition: Java v4's `HashingScheme`. The classic
+/// producer's default is [`JavaStringHash`](Self::JavaStringHash), as Java v4's; the scalable producer's, on a topic
+/// not migrated yet, is [`Murmur3_32Hash`](Self::Murmur3_32Hash), as Java V5's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashingScheme {
     /// [`java_string_hash`]: Java v4's default.

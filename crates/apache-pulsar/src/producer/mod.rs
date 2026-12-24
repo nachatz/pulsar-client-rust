@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use apache_pulsar_core::producer::handle::Handle;
 pub use apache_pulsar_core::producer::{CompressionType, ProducerAccessMode};
+use apache_pulsar_protocol::hash::HashingScheme;
 use apache_pulsar_protocol::message_id as wire;
 use apache_pulsar_protocol::producer::{Batching, OutgoingMessage, Producer as Machine, ProducerOptions};
 
@@ -135,6 +136,7 @@ struct Settings {
     properties: Vec<(String, String)>,
     batching: BatchingPolicy,
     compression: CompressionPolicy,
+    legacy_hashing: HashingScheme,
 }
 
 impl Default for Settings {
@@ -151,6 +153,8 @@ impl Default for Settings {
             properties: Vec::new(),
             batching: BatchingPolicy::default(),
             compression: CompressionPolicy::default(),
+            // V5's default: Java v4's is `JavaStringHash`.
+            legacy_hashing: HashingScheme::Murmur3_32Hash,
         }
     }
 }
@@ -221,6 +225,20 @@ impl<T: 'static, Api> ProducerBuilder<T, Api> {
         self
     }
 
+    /// Which hash picks the partition of a message with a key, on a regular partitioned topic not migrated to a
+    /// scalable one yet. `false`, the default, is Murmur3: the partitions of a Java v4 producer set to
+    /// `HashingScheme.Murmur3_32Hash`. `true` is Java's `String.hashCode()`: the partitions of a Java v4 producer with
+    /// its default hashing scheme.
+    ///
+    /// All producers of a topic must use the same hash, or the messages of one key are spread over several partitions.
+    /// Changing it on a topic in use moves keys to other partitions, while their earlier messages may still be
+    /// unconsumed in the old ones. It has no effect on a scalable topic.
+    pub fn use_java_string_hash_for_legacy_topics(mut self, use_java_string_hash: bool) -> Self {
+        self.settings.legacy_hashing =
+            if use_java_string_hash { HashingScheme::JavaStringHash } else { HashingScheme::Murmur3_32Hash };
+        self
+    }
+
     fn options(&self, operation_timeout: Duration) -> Result<ProducerOptions> {
         self.schema.check_producer()?;
         let compression = self.settings.compression.codec.to_proto();
@@ -273,9 +291,9 @@ impl<T: 'static> ProducerBuilder<T, ThreadSafe> {
         let topic = normalize_topic(self.settings.topic.as_deref())?;
         let (slot, index) = client.place();
         let options = self.options(client.operation_timeout())?;
-        let block = self.settings.block_if_queue_full;
+        let (hashing, block) = (self.settings.legacy_hashing, self.settings.block_if_queue_full);
         let (handle, topic) = client
-            .run_on(index, move |local| Box::pin(async move { create_on(local, topic, options, block).await }))
+            .run_on(index, move |local| Box::pin(async move { create_on(local, topic, options, hashing, block).await }))
             .await?;
         Ok(Producer::new(handle, topic, self.schema, self.settings.name, Some(slot)))
     }
@@ -316,7 +334,8 @@ impl<T: 'static> ProducerBuilder<T, Local> {
         let ApiClient::Local(client) = &self.client else { unreachable!() };
         let topic = normalize_topic(self.settings.topic.as_deref())?;
         let options = self.options(client.operation_timeout())?;
-        let (handle, topic) = create_on(client.clone(), topic, options, self.settings.block_if_queue_full).await?;
+        let (hashing, block) = (self.settings.legacy_hashing, self.settings.block_if_queue_full);
+        let (handle, topic) = create_on(client.clone(), topic, options, hashing, block).await?;
         Ok(Producer::new(handle, topic, self.schema, self.settings.name, None))
     }
 }
@@ -327,10 +346,11 @@ async fn create_on(
     client: local::PulsarClient,
     topic: String,
     options: ProducerOptions,
+    legacy_hashing: HashingScheme,
     block_if_queue_full: bool,
 ) -> Result<(Handle<wire::MessageId>, String)> {
     let watch = client.watches().open(&client, &topic).await?;
-    let machine = Machine::new(options, watch.current(), Instant::now());
+    let machine = Machine::new(options, watch.current(), Instant::now()).with_legacy_hashing(legacy_hashing);
     let resolved = machine.topic().to_string();
     let handle = Handle::start(client.core(), machine, Box::pin(watch), block_if_queue_full).await?;
     Ok((handle, resolved))

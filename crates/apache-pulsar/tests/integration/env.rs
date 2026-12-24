@@ -324,6 +324,19 @@ impl Env {
         routed.collect()
     }
 
+    /// Publishes a message for each of `keys` to partitioned topic `topic` with a Java v4 producer that hashes keys
+    /// with `scheme`, a name of Java's `HashingScheme`, as the admin, and returns the partition it sent each key to.
+    pub fn java_v4_route(&self, scheme: &str, topic: &str, keys: &[String]) -> BTreeMap<String, u32> {
+        let tool = ["RoutingTool", "v4", scheme, topic];
+        let args: Vec<&str> = tool.into_iter().chain(keys.iter().map(String::as_str)).collect();
+        let output = self.java(&args);
+        let routed = output.lines().filter_map(|line| line.strip_prefix("routed ")).map(|line| {
+            let (key, partition) = line.split_once(' ').expect("a key and a partition");
+            (key.to_string(), partition.parse().unwrap())
+        });
+        routed.collect()
+    }
+
     /// Kills the broker, as a crash would, starts it again, and returns once it serves again. Every client connection
     /// drops, the proxy's to the broker included. The broker keeps what it stored; the Java clients running in the
     /// background ([`Env::v4_consumer`], [`Env::v4_producer`]) are gone.

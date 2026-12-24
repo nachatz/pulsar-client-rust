@@ -21,7 +21,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use apache_pulsar_protocol::hash::KeyHash;
+use apache_pulsar_protocol::hash::{HashingScheme, KeyHash};
 use apache_pulsar_protocol::layout::{Layout, LayoutError};
 use apache_pulsar_protocol::message_id::{EntryId, MessageId};
 use apache_pulsar_protocol::producer::{
@@ -903,6 +903,42 @@ fn close_completes_when_a_dropped_segment_turns_out_terminated() {
     t.send_error(0, generation, 0, ServerError::TopicTerminatedError);
     actions.extend(t.actions());
     assert_eq!(actions, [Action::Done { send, result: Err(SendError::AlreadyClosed) }, Action::Closed]);
+}
+
+/// A partitioned topic migrates while a message is in flight. A newer one of its key waits until the old partition's
+/// producer is closed, whichever hash picked that partition. The other hash picks the other partition, which has
+/// nothing in flight: a producer that looked there would send the newer message first.
+#[test]
+fn a_key_keeps_its_order_across_a_migration_with_either_hash() {
+    let partition = |id: u64| SegmentInfoProto {
+        segment_id: id,
+        hash_end: 0xffff,
+        legacy_topic_name: Some(format!("persistent://t/n/x-partition-{id}")),
+        ..Default::default()
+    };
+    let dag = ScalableTopicDAG { segments: vec![partition(0), partition(1)], ..Default::default() };
+    let partitioned = Rc::new(Layout::from_dag(&dag, TOPIC).unwrap());
+    let migrated = layout(1, &[(0, 0, 0xffff, false), (1, 0, 0xffff, false), (2, 0, 0xffff, true)]);
+    for (hashing, key) in [(HashingScheme::JavaStringHash, "hello"), (HashingScheme::Murmur3_32Hash, "a")] {
+        let mut t = Test::new(ProducerAccessMode::Shared, partitioned.clone());
+        t.producer = t.producer.with_legacy_hashing(hashing);
+        let older = t.send(keyed(key));
+        let actions = t.actions();
+        let [(0, generation)] = Test::connects(&actions)[..] else { panic!("{hashing:?}: {actions:?}") };
+        t.register(0, generation, 7);
+        assert_eq!(Test::sent(&t.actions()), [(0, 0)]);
+        t.producer.on_layout(migrated.clone(), t.now);
+        let newer = t.send(keyed(key));
+        assert_eq!(t.actions(), [Action::CloseProducer { segment: 0, generation }], "{hashing:?}");
+        t.producer.on_producer_closed(0, generation, t.now);
+        let actions = t.actions();
+        let [(2, generation)] = Test::connects(&actions)[..] else { panic!("{hashing:?}: {actions:?}") };
+        t.register(2, generation, 8);
+        assert_eq!(Test::sent(&t.actions()), [(2, 0), (2, 1)]);
+        t.receipt(2, generation, 0, Some(0));
+        t.receipt(2, generation, 1, Some(1));
+        assert_eq!(Test::done(&t.actions()).iter().map(|(send, _)| *send).collect::<Vec<_>>(), [older, newer]);
+    }
 }
 
 /// A key a layout no longer routes, while a segment retires, waits rather than risk its order.

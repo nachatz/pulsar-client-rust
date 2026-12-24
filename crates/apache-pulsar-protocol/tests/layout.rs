@@ -17,6 +17,7 @@
 
 //! Layouts from DAGs: segment names, and routing.
 
+use apache_pulsar_protocol::hash::HashingScheme::{JavaStringHash, Murmur3_32Hash};
 use apache_pulsar_protocol::hash::KeyHash;
 use apache_pulsar_protocol::layout::{Layout, LayoutError};
 use apache_pulsar_protocol::proto::{ScalableTopicDAG, SegmentInfoProto, SegmentState};
@@ -52,7 +53,9 @@ fn routes_keys_by_the_high_half() {
     for key in ["a", "b", "user-42", "", "日本"] {
         let hash = KeyHash::of(key.as_bytes());
         let expected = if hash.segment_hash() < 0x8000 { 1 } else { 2 };
-        assert_eq!(layout.route_key(hash), Ok(expected), "{key}");
+        for legacy in [Murmur3_32Hash, JavaStringHash] {
+            assert_eq!(layout.route_key(key, legacy), Ok(expected), "{key}, {legacy:?}");
+        }
     }
 }
 
@@ -73,8 +76,9 @@ fn legacy_layout_routes_like_v4_partitions() {
     assert!(layout.all_legacy());
     assert_eq!(layout.segment(1).unwrap().topic, "persistent://acme/orders/events-partition-1");
     for key in ["a", "b", "c", "user-42"] {
-        let hash = KeyHash::of(key.as_bytes());
-        assert_eq!(layout.route_key(hash), Ok(u64::from(hash.partition(3))), "{key}");
+        for legacy in [Murmur3_32Hash, JavaStringHash] {
+            assert_eq!(layout.route_key(key, legacy), Ok(u64::from(legacy.partition(key, 3))), "{key}, {legacy:?}");
+        }
     }
 }
 
@@ -91,12 +95,15 @@ fn a_legacy_segment_beside_a_managed_one_routes_by_hash_range() {
     // A key in each half whose v4 partition is the other segment.
     let crossed = |high: bool| {
         (0..)
-            .map(|i: u32| KeyHash::of(&i.to_be_bytes()))
-            .find(|h| (h.segment_hash() >= 0x8000) == high && h.partition(2) == u32::from(!high))
+            .map(|i: u32| i.to_string())
+            .find(|key| {
+                let hash = KeyHash::of(key.as_bytes());
+                (hash.segment_hash() >= 0x8000) == high && hash.partition(2) == u32::from(!high)
+            })
             .unwrap()
     };
-    assert_eq!(layout.route_key(crossed(false)), Ok(0));
-    assert_eq!(layout.route_key(crossed(true)), Ok(1));
+    assert_eq!(layout.route_key(&crossed(false), Murmur3_32Hash), Ok(0));
+    assert_eq!(layout.route_key(&crossed(true), Murmur3_32Hash), Ok(1));
 }
 
 /// A layout replaces one of a lower epoch. At the same epoch, only a migrated topic's first layout replaces the
@@ -126,11 +133,12 @@ fn a_greater_epoch_or_a_migration_supersedes() {
 #[test]
 fn errors() {
     let gap = layout(vec![info(1, 0, 0x7fff, true)]);
-    let high = (0..).map(|i: u32| KeyHash::of(&i.to_be_bytes())).find(|h| h.segment_hash() >= 0x8000).unwrap();
-    assert_eq!(gap.route_key(high), Err(LayoutError::Uncovered(high.segment_hash())));
+    let segment_hash = |key: &String| KeyHash::of(key.as_bytes()).segment_hash();
+    let high = (0..).map(|i: u32| i.to_string()).find(|key| segment_hash(key) >= 0x8000).unwrap();
+    assert_eq!(gap.route_key(&high, Murmur3_32Hash), Err(LayoutError::Uncovered(segment_hash(&high))));
     let sealed = layout(vec![info(1, 0, 0xffff, false)]);
     assert_eq!(sealed.route_keyless(0), Err(LayoutError::NoActiveSegment));
-    assert_eq!(sealed.route_key(KeyHash::of(b"k")), Err(LayoutError::NoActiveSegment));
+    assert_eq!(sealed.route_key("k", Murmur3_32Hash), Err(LayoutError::NoActiveSegment));
     let dag = ScalableTopicDAG { segments: vec![info(1, 0, 0x1_0000, true)], ..Default::default() };
     assert!(matches!(Layout::from_dag(&dag, "topic://a/b/c"), Err(LayoutError::HashRange { .. })));
     // A managed segment needs a topic:// parent for its name; a legacy one doesn't.

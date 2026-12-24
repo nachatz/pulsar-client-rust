@@ -125,8 +125,8 @@ Java's v4 client is the reference wherever this document says nothing else, as J
     Java's on ASCII keys only.
   - Go: `JavaStringHash` too, over the UTF-8 bytes and without clearing the sign bit. It differs from Java's on keys
     that aren't ASCII, and on about half of random keys when the partition count isn't a power of two.
-  - The migration bridge, in Java V5 and `apache-pulsar`: `Murmur3_32Hash`, as the spec has it
-    ([6](6-scalable-topics.md) §8).
+  - The migration bridge, in Java V5 and `apache-pulsar`: `Murmur3_32Hash`, as the spec has it, with
+    `JavaStringHash` as a producer option ([6](6-scalable-topics.md) §8).
 
   `Murmur3_32Hash` is the one scheme that Java, C++ and Go compute alike for every key. The classic producer offers
   it and `JavaStringHash`, Java's two, and defaults to `JavaStringHash`, as Java does, so that its keys go to the
@@ -358,8 +358,8 @@ bindings share one C ABI or use native bindings such as PyO3 and napi-rs is deci
    tie the name to a version, and "legacy" sounds deprecated.
 6. **One client for both.** How does an application get a V5 and a classic handle on one core client (§4)?
 7. **Hashing.** Decided: `JavaStringHash` by default, which matches Java v4 producers, with `Murmur3_32Hash`, which
-   matches the migration bridge, offered too (§6.1). Open: does a binding that replaces the C++ or Go client reproduce
-   that client's scheme, `BoostHash` or Go's `JavaStringHash`, so that its users' keys keep their partitions? It
-   waits for the first languages (question 4).
+   matches the migration bridge's default, offered too (§6.1). Open: does a binding that replaces the C++ or Go
+   client reproduce that client's scheme, `BoostHash` or Go's `JavaStringHash`, so that its users' keys keep their
+   partitions? It waits for the first languages (question 4).
 8. **Lone messages.** Decided: a plain entry, as Java writes it (§6.1). `apache-pulsar` keeps the batch format for
    every entry ([5](5-segment-engine.md) §2).

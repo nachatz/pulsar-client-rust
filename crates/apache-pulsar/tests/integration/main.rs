@@ -36,7 +36,6 @@ use apache_pulsar::{
     Checkpoint, ClientBuilder, CompressionPolicy, CompressionType, ErrorKind, Local, Message, ProducerAccessMode,
     Schema, SubscriptionInitialPosition, TlsAuthentication, TlsPolicy, Token, local,
 };
-use apache_pulsar_protocol::hash::KeyHash;
 use env::Env;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesOrdered;
@@ -332,29 +331,36 @@ fn keys_keep_their_order_across_a_split(env: &Env) {
 }
 
 /// The migration bridge: a partitioned `persistent://` topic is a synthetic layout of legacy segments, and keys
-/// go to the partition a v4 producer set to `Murmur3_32Hash` would pick (spec gap 32).
+/// go to the partition the Java v4 producer picks: one set to `Murmur3_32Hash`, or, with
+/// `use_java_string_hash_for_legacy_topics`, one with its default, `JavaStringHash` (spec gap 32). The v4 producer
+/// sends the same keys to the same topic, and the partitions are read back to see where the Rust producer's went. The
+/// two schemes pick different partitions for some of these keys, `user-1` for one.
 fn a_partitioned_topic_routes_like_v4(env: &Env) {
-    let name = unique("legacy");
-    let topic = format!("persistent://public/default/{name}");
-    let partitions = 3;
-    env.admin(&["topics", "create-partitioned-topic", "-p", &partitions.to_string(), &topic]);
     let keys: Vec<String> = (0..12).map(|i| format!("user-{i}")).collect();
-    run(async {
-        let client = token_client(env::BROKER_URL, Some(env.token.clone())).build().await.unwrap();
-        let producer = client.new_producer(Schema::string()).topic(&topic).create().await.unwrap();
+    for (java_string_hash, scheme) in [(false, "Murmur3_32Hash"), (true, "JavaStringHash")] {
+        let topic = format!("persistent://public/default/{}", unique("legacy"));
+        env.admin(&["topics", "create-partitioned-topic", "-p", "3", &topic]);
+        run(async {
+            let client = token_client(env::BROKER_URL, Some(env.token.clone())).build().await.unwrap();
+            let builder = client.new_producer(Schema::string()).topic(&topic);
+            let builder = builder.use_java_string_hash_for_legacy_topics(java_string_hash);
+            let producer = builder.create().await.unwrap();
+            for key in &keys {
+                producer.new_message().key(key.clone()).value(format!("rust-{key}")).send().await.unwrap();
+            }
+            client.close().await.unwrap();
+        });
+        let v4 = env.java_v4_route(scheme, &topic, &keys);
+        let mut expected: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         for key in &keys {
-            producer.new_message().key(key.clone()).value(key.clone()).send().await.unwrap();
+            expected.entry(v4[key]).or_default().push(format!("rust-{key}"));
         }
-        client.close().await.unwrap();
-    });
-    let mut expected: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    for key in &keys {
-        expected.entry(KeyHash::of(key.as_bytes()).partition(partitions)).or_default().push(key.clone());
-    }
-    for (partition, keys) in expected {
-        let consumed = env.consume(&format!("{topic}-partition-{partition}"), keys.len());
-        let got: Vec<String> = consumed.into_iter().map(|m| m.key.unwrap()).collect();
-        assert_eq!(got, keys, "partition {partition}");
+        for (partition, values) in expected {
+            // The Rust producer sent first, so its messages come first in each partition.
+            let consumed = env.consume(&format!("{topic}-partition-{partition}"), values.len());
+            let got: Vec<String> = consumed.into_iter().map(|m| m.value).collect();
+            assert_eq!(got, values, "{scheme}, partition {partition}");
+        }
     }
 }
 

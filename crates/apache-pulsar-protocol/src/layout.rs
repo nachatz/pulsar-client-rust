@@ -20,11 +20,12 @@
 //! A [`Layout`] is an immutable snapshot of one `ScalableTopicDAG`. Routing follows *client-behavior* §2 and the
 //! Java client's `SegmentRouter`: a key goes to the active segment whose hash range holds the high 16 bits of its
 //! raw Murmur3 hash; a keyless message goes round-robin over the active segments, in hash-range order; and when
-//! every active segment is legacy, a key goes to the segment whose id is its v4 partition.
+//! every active segment is legacy, a key goes to the segment whose id is its v4 partition, by the producer's
+//! [`HashingScheme`].
 
 use std::collections::BTreeMap;
 
-use crate::hash::KeyHash;
+use crate::hash::{HashingScheme, KeyHash};
 use crate::proto::{ScalableTopicDAG, SegmentState};
 
 /// One segment of a layout.
@@ -173,14 +174,15 @@ impl Layout {
         self.active().all(Segment::is_legacy)
     }
 
-    /// The active segment for a key.
-    pub fn route_key(&self, key: KeyHash) -> Result<u64, LayoutError> {
+    /// The active segment for a key. `legacy` picks its partition when every active segment is legacy, and has no
+    /// effect otherwise.
+    pub fn route_key(&self, key: &str, legacy: HashingScheme) -> Result<u64, LayoutError> {
         if self.active.is_empty() {
             return Err(LayoutError::NoActiveSegment);
         }
         if self.all_legacy() {
             let partitions = self.active.len() as u32;
-            let partition = key.partition(partitions);
+            let partition = legacy.partition(key, partitions);
             return self
                 .active
                 .iter()
@@ -188,7 +190,7 @@ impl Layout {
                 .find(|&id| id == u64::from(partition))
                 .ok_or(LayoutError::NoPartition { partition, partitions });
         }
-        let hash = key.segment_hash();
+        let hash = KeyHash::of(key.as_bytes()).segment_hash();
         self.active().find(|s| s.covers(hash)).map(|s| s.id).ok_or(LayoutError::Uncovered(hash))
     }
 

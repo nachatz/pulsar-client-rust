@@ -89,6 +89,12 @@ let producer = client.new_producer(Schema::string())
 payload with ZSTD; LZ4, ZLIB and Snappy are the others ([3](3-protocol.md) §6). Each codec is a feature of the crate,
 all on by default, and a codec the build leaves out fails `create` with `InvalidConfiguration`.
 
+**Keys on a topic not migrated yet.** On a regular partitioned topic, a key goes to the partition a v4 producer set to
+`Murmur3_32Hash` picks. With `use_java_string_hash_for_legacy_topics(true)`, Java's `useJavaStringHashForLegacyTopics`,
+it goes to the one a Java v4 producer picks by default. All producers of a topic must use the same hash. Changing it on
+a topic in use moves keys to other partitions, while earlier messages of those keys may still be unconsumed in the old
+ones. The option has no effect on a scalable topic ([6](6-scalable-topics.md) §8).
+
 ### 3.1 Send ordering and pipelining
 
 `send()` returns an ordinary lazy Rust future: the message is queued when the future is **first polled**, and

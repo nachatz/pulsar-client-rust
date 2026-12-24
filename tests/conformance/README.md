@@ -61,9 +61,9 @@ messages were sent.
 
 **`routing-vectors`** (C2; no broker). For each key of `routing.json`: the raw and masked 32-bit Murmur3 hashes of
 its UTF-8 bytes, the segment hash (the high 16 bits), the entry-bucket hash (the low 16 bits), and the partition the
-all-legacy routing picks among N partitions, for each N listed: a v4 producer picks the same only when set to
-`Murmur3_32Hash` ([spec gap 32](../../DESIGN.md#spec-gaps-to-raise-upstream)). *Passes* when the SDK computes every
-one of them as listed.
+all-legacy routing picks among N partitions, for each N listed, as a v4 producer set to `Murmur3_32Hash` does; then the
+key's `JavaStringHash` and its partitions, as Java v4 picks them by default, for an SDK that offers that option
+([spec gap 32](../../DESIGN.md#spec-gaps-to-raise-upstream)). *Passes* when the SDK computes every one of them as listed.
 *This client:* [`routing_vectors.rs`](../../crates/apache-pulsar-protocol/tests/routing_vectors.rs)
 `routing_matches_java`.
 
@@ -74,8 +74,9 @@ holds the key's segment hash in the layout `get-metadata` returns, and every seg
 read from its id: the reference client prints it. *This client:* `conformance::routing_across_clients`.
 
 **`legacy-routing`** (C2, the migration bridge). A partitioned `persistent://` topic of three partitions. The SDK's
-producer sends keyed messages to it. *Passes* when each key's messages are in the partition the spec's mod-N routing
-picks (`routing.json`'s partition for N = 3), read back with the reference client. *This client:*
+producer sends keyed messages to it, and so does the reference client's v4 producer, set to `Murmur3_32Hash`. An SDK
+that offers `JavaStringHash` repeats this with it, on another topic. *Passes* when each key's message is in the
+partition the v4 producer sent that key to, read back with the reference client. *This client:*
 `conformance::legacy_routing`.
 
 ### Layout changes during traffic
@@ -189,13 +190,15 @@ an all-legacy layout by v4's mod N.**
 - Simulated cluster: [`producer.rs`][tk-producer] `routes_keys_by_hash_and_keyless_round_robin`,
   `a_legacy_topic_routes_like_v4_partitions`, `sends_a_stamped_batch_of_one_per_message` (segment producers created
   lazily); [`producer_edges.rs`][tk-producer-edges] `a_key_no_segment_covers_fails_its_send`.
+- Driver: [`producer_tests.rs`][d-producer] `the_java_string_hash_option_picks_partitions_as_java_v4_does`.
 - Broker: `conformance::routing_across_clients`, `conformance::legacy_routing`.
 
 **C3. Per-key publish order, across splits and merges; asynchronous sends in call order.**
 - Simulated cluster: [`producer.rs`][tk-producer] `per_key_order_holds_across_a_split_with_traffic`,
   `per_key_order_holds_across_a_merge_with_traffic`, `per_key_order_holds_across_consecutive_splits`,
   `a_split_resends_in_flight_messages_before_newer_ones`, `only_the_keys_of_a_retiring_segment_are_held`;
-  [`producer_batching.rs`][tk-batching] `a_split_routes_the_open_batches_again_in_order`.
+  [`producer_batching.rs`][tk-batching] `a_split_routes_the_open_batches_again_in_order`;
+  [`producer_edges.rs`][tk-producer-edges] `a_key_keeps_its_order_across_a_migration_with_either_hash`.
 - Driver: [`producer_tests.rs`][d-producer] `keys_keep_their_order_across_a_split_during_traffic`,
   `pipelining_combinators_keep_send_order`.
 - Broker: `conformance::split_during_produce`, `conformance::split_and_merge_under_load`;

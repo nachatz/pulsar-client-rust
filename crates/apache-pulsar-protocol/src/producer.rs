@@ -25,7 +25,8 @@
 //!
 //! It follows the Java client (`ScalableTopicProducer` over v4 `ProducerImpl`s):
 //!
-//! - **Routing** is the layout's (*client-behavior* §2). A segment's producer is created on the first message
+//! - **Routing** is the layout's (*client-behavior* §2), with the producer's hash for the keys of a partitioned topic
+//!   not migrated yet ([`Producer::with_legacy_hashing`]). A segment's producer is created on the first message
 //!   routed to it, or for every active segment under an exclusive access mode, so that a conflict fails `create`.
 //! - **Each segment has its own producer**, named `<name>-seg-<id>` when the application named the producer, with
 //!   its own sequence ids, batches and entries ([`segment_producer`]).
@@ -45,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
-use crate::hash::KeyHash;
+use crate::hash::HashingScheme;
 use crate::layout::Layout;
 use crate::message_id::MessageId;
 use crate::proto::{
@@ -210,6 +211,8 @@ enum State {
 #[derive(Debug)]
 pub struct Producer {
     options: ProducerOptions,
+    /// How a key picks its partition on an all-legacy layout.
+    legacy_hashing: HashingScheme,
     layout: Rc<Layout>,
     state: State,
     segments: BTreeMap<u64, Slot>,
@@ -240,6 +243,7 @@ impl Producer {
     pub fn new(options: ProducerOptions, layout: Rc<Layout>, now: Instant) -> Producer {
         let mut producer = Producer {
             options,
+            legacy_hashing: HashingScheme::Murmur3_32Hash,
             layout,
             state: State::Creating,
             segments: BTreeMap::new(),
@@ -267,6 +271,13 @@ impl Producer {
             producer.actions.push_back(Action::Created(Ok(())));
         }
         producer
+    }
+
+    /// Picks a key's partition by `hashing` on a partitioned topic not migrated yet, instead of by
+    /// [`HashingScheme::Murmur3_32Hash`].
+    pub fn with_legacy_hashing(mut self, hashing: HashingScheme) -> Producer {
+        self.legacy_hashing = hashing;
+        self
     }
 
     /// The topic, as the broker resolved it.
@@ -537,7 +548,7 @@ impl Producer {
             return;
         }
         let routed = match &queued.message.key {
-            Some(key) => self.layout.route_key(KeyHash::of(key.as_bytes())),
+            Some(key) => self.layout.route_key(key, self.legacy_hashing),
             None => {
                 let turn = self.round_robin;
                 self.round_robin += 1;
@@ -740,9 +751,10 @@ impl Producer {
     /// Whether a new send of `key` waits behind a retiring segment: whether one of them owned the key.
     fn is_held_key(&self, key: Option<&str>) -> bool {
         let Some(key) = key else { return false };
-        let hash = KeyHash::of(key.as_bytes());
         // A key a layout can't route is held, rather than risk its order.
-        self.hold_scopes.iter().any(|(segment, layout)| !layout.route_key(hash).is_ok_and(|s| s != *segment))
+        self.hold_scopes
+            .iter()
+            .any(|(segment, layout)| !layout.route_key(key, self.legacy_hashing).is_ok_and(|s| s != *segment))
     }
 
     /// Routes again the parked messages of the segments that have retired, in call order, then, once no segment is

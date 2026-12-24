@@ -182,6 +182,40 @@ fn keys_keep_their_order_across_a_split_during_traffic() {
     });
 }
 
+/// `use_java_string_hash_for_legacy_topics` reaches the routing in both client models (the blocking builder creates
+/// through the thread-safe one): keys go to the partitions a default Java v4 producer picks. Without it, or with it
+/// off, they go to those of their Murmur3 hash. The partitions are those of `vectors/routing.json`.
+#[test]
+fn the_java_string_hash_option_picks_partitions_as_java_v4_does() {
+    const PARTITIONED: &str = "persistent://acme/orders/partitioned";
+    let murmur = [("a", 2), ("foo", 1), ("user-1", 0)];
+    let java = [("a", 1), ("foo", 0), ("user-1", 2)];
+    run(async {
+        let mut world = World::default();
+        world.create_legacy_topic(PARTITIONED, 3);
+        let server = WorldServer::start(world).await;
+        let client = local_client(&server).await;
+        let shared = PulsarClient::builder().service_url(server.url()).event_loops(1).build().await.unwrap();
+        for (option, partitions) in [(None, murmur), (Some(false), murmur), (Some(true), java)] {
+            let mut on_loop = client.new_producer(Schema::string()).topic(PARTITIONED);
+            let mut thread_safe = shared.new_producer(Schema::string()).topic(PARTITIONED);
+            if let Some(java) = option {
+                on_loop = on_loop.use_java_string_hash_for_legacy_topics(java);
+                thread_safe = thread_safe.use_java_string_hash_for_legacy_topics(java);
+            }
+            let (on_loop, thread_safe) = (on_loop.create().await.unwrap(), thread_safe.create().await.unwrap());
+            for (key, partition) in partitions {
+                let sent = on_loop.new_message().key(key).value(key.to_string()).send().await.unwrap();
+                assert_eq!(MessageIdSegment::of(&sent), partition, "local, {key}, {option:?}");
+                let sent = thread_safe.new_message().key(key).value(key.to_string()).send().await.unwrap();
+                assert_eq!(MessageIdSegment::of(&sent), partition, "thread-safe, {key}, {option:?}");
+            }
+        }
+        shared.close().await.unwrap();
+        client.close().await.unwrap();
+    });
+}
+
 /// Java: `V5LayoutChangeDuringCreateTest.testProducerRoutesToChildrenOfSplitBeforeCreate`. The producers of a topic
 /// on one loop share its watch: one created after the watch applied a split starts from the watch's layout, and its
 /// first keyed send goes to a child, without a producer on the sealed parent.

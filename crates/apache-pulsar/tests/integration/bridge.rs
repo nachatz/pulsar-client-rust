@@ -123,8 +123,8 @@ fn segment(id: &MessageId) -> u64 {
     id.to_string().split(':').next().unwrap().parse().unwrap()
 }
 
-/// The partition the bridge sends `key` to: on a synthetic layout, the id of the legacy segment. A v4 producer picks
-/// it too when set to `Murmur3_32Hash`, but not with Java's default, `JavaStringHash` (spec gap 32).
+/// The partition the bridge sends `key` to by default: on a synthetic layout, the id of the legacy segment. A v4
+/// producer picks it too when set to `Murmur3_32Hash`, but not with Java's default, `JavaStringHash` (spec gap 32).
 fn partition_of(key: &str, partitions: u32) -> u64 {
     if partitions == 0 { 0 } else { u64::from(KeyHash::of(key.as_bytes()).partition(partitions)) }
 }

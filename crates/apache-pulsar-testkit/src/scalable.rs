@@ -58,7 +58,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use apache_pulsar_protocol::entry::{self, ReceivedMessage};
 use apache_pulsar_protocol::frame::{Frame, FrameDecoder, PayloadSection, encode_command, encode_payload_command};
-use apache_pulsar_protocol::hash::KeyHash;
+use apache_pulsar_protocol::hash::HashingScheme;
 use apache_pulsar_protocol::layout::Layout;
 use apache_pulsar_protocol::proto::base_command::Type;
 use apache_pulsar_protocol::proto::command_ack::AckType;
@@ -676,7 +676,7 @@ impl World {
     /// The active segment of a managed topic that a producer sends `key` to.
     pub fn route(&self, topic: &str, key: &str) -> u64 {
         let layout = Layout::from_dag(&self.dag(topic), topic).unwrap();
-        layout.route_key(KeyHash::of(key.as_bytes())).unwrap()
+        layout.route_key(key, HashingScheme::Murmur3_32Hash).unwrap()
     }
 
     /// What the topic's segments stored: in the order a reader that drains parents before children would see,

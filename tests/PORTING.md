@@ -333,6 +333,8 @@ Partly ported. 6 tests: 1 covered, 3 not ported and 2 Java-only. V5 schema facto
 Ported. 14 tests: 14 covered. Routing: a key by the high 16 bits of its Murmur3 hash over hash ranges, keyless
 round-robin, legacy layouts mod N, a legacy segment beside managed ones, and the hash's segment and bucket halves.
 Ported with Java's vectors.
+[apache/pulsar#27356](https://github.com/apache/pulsar/pull/27356) has since made its legacy cases run with
+`JavaStringHash` too: `legacy_layout_routes_like_v4_partitions` covers both hashes.
 
 - Unit: [`layout.rs`][p-layout] `routes_keys_by_the_high_half`, `errors`, `keyless_goes_round_robin_in_range_order`,
   `legacy_layout_routes_like_v4_partitions`, `a_legacy_segment_beside_a_managed_one_routes_by_hash_range`;
@@ -1113,7 +1115,8 @@ gets exactly what wasn't acknowledged.
 ### `V5RegularTopicInteropTest`
 
 Ported. 4 tests: 4 covered. V5 clients on regular `persistent://` topics through the synthetic layout, beside v4
-clients.
+clients. [apache/pulsar#27356](https://github.com/apache/pulsar/pull/27356) has since made its routing test compare a V5
+producer with a v4 one, with each hash: `a_partitioned_topic_routes_like_v4` does the same.
 
 - Unit: [`layout.rs`][p-layout] `legacy_layout_routes_like_v4_partitions`; [`producer/mod.rs`][d-producer-mod]
   `topic_names`.

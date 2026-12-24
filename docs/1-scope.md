@@ -27,7 +27,8 @@ under the License.
    C1–C15) and no optional capability halfway (*conformance* §4).
 2. **It also works on existing topics.** Through the migration bridge (*compatibility* §1), a
    `persistent://` topic, partitioned or not, is used with the same API, and keys keep the partitions
-   that a v4 producer set to `Murmur3_32Hash` gives them ([spec gap 32](../DESIGN.md#spec-gaps-to-raise-upstream)).
+   that a v4 producer set to `Murmur3_32Hash` gives them, or, with a producer option, those that a Java v4 producer
+   gives them by default ([spec gap 32](../DESIGN.md#spec-gaps-to-raise-upstream)).
    This is also how pulsar-rs users move to this client.
 3. **Idiomatic Rust.** Each spec operation maps to Rust conventions, and the type system enforces what the
    spec allows: for example, only a Stream consumer has a cumulative ack ([7](7-api.md)).
